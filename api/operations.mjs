@@ -117,9 +117,15 @@ export function operations(d,identity,input,r){
   charts.push({title:'每日已实现盈亏分量',type:'bars',rows:perf.daily,key:'realizedPnl',label:'date',unit:'USDT',filter:'date'},{title:'本期累计已实现盈亏分量',type:'line',rows:perf.daily,key:'cumulativePnl',label:'date',unit:'USDT',filter:'date'});
   if(platform){rows=d.platform.filter(m=>pick('model',m.modelId)).map(m=>{const ps=perf.models.find(x=>x.modelId===m.modelId),os=current.os.filter(o=>o.modelId===m.modelId),es=current.es.filter(e=>e.modelId===m.modelId),unresolved=executions.some(e=>e.modelId===m.modelId&&e.attributionStatus!=='ATTRIBUTED'&&within(e.executedAt,effective));return {modelId:m.modelId,orders:os.length,filled:unique(es.map(e=>e.orderId)).length,volume:sum(es,e=>e.actualFilledValue),realizedPnl:ps?.realizedPnl??(unresolved?null:'0'),coverage:unresolved?'存在待归属流水':'仅已归属分量',unrealizedPnl:null};});columns=[column('modelId','平台模型'),column('orders','本期订单','number'),column('filled','本期有成交订单','number'),column('volume','本期成交额 USDT','money'),column('realizedPnl','已实现盈亏分量 USDT','money'),column('unrealizedPnl','未实现盈亏','money'),column('coverage','覆盖范围')];bars('平台模型成交额',rows,'volume','modelId','USDT','model');bars('平台模型盈亏分量',rows,'realizedPnl','modelId','USDT','model');}
   if(view==='funds'){
-   rows=pnl.users.map(row=>({...row,pendingCount:0,pendingDestination:null})).filter(row=>pick('coverage',row.status));
+   const addressByUser = new Map(d.bindings.map(binding => [binding.clerkUserId, binding.predictAccountAddress]));
+   rows = pnl.users.filter(row => pick('coverage', row.status)).map(row => ({
+    ...row,
+    predictAccountAddress: addressByUser.get(row.id) ?? null,
+    pendingCount: 0,
+    pendingDestination: null
+   }));
    notes.push('本页面排除所有待归属流水（包括历史流水及缺少 Agent 归属的流水），仅保留已归属可计算金额；仅有待归属流水的用户不展示。此处盈亏不代表账户全部盈亏。归属冲突、成本或手续费缺失等其他问题仍标记为不完整；完整性筛选仅影响明细。');
-   columns=[column('id','用户'),column('value','已实现盈亏分量 USDT','money'),column('fees','已计入手续费 USDT','money'),column('status','覆盖状态'),column('issues','数据问题')];const markets=group(perf.details,'competition',x=>x.realizedPnl);charts.push({title:'市场累计盈亏绝对值占比',type:'pie',rows:markets,key:'value',label:'name',labelType:'market',unit:'USDT',filter:null});}
+   columns=[column('id','用户'),column('predictAccountAddress','Predict 充值地址'),column('value','已实现盈亏分量 USDT','money'),column('fees','已计入手续费 USDT','money'),column('status','覆盖状态'),column('issues','数据问题')];const markets=group(perf.details,'competition',x=>x.realizedPnl);charts.push({title:'市场累计盈亏绝对值占比',type:'pie',rows:markets,key:'value',label:'name',labelType:'market',unit:'USDT',filter:null});}
   if(view==='events'){rows=perf.events.map(e=>({...e,models:[...Map.groupBy(perf.details.filter(x=>x.eventId===e.eventId),x=>x.modelId)].map(([modelId,items])=>({modelId,buyValue:sum(items,x=>x.buyValue),realizedPnl:sum(items,x=>x.realizedPnl),returnValue:sum(eligible.filter(x=>x.canonicalEventId===e.eventId&&x.modelId===modelId&&within(x.executedAt,effective)&&(x.side==='SELL'||x.executionKind==='SETTLEMENT')),x=>x.actualFilledValue)}))}));columns=[column('fixtureName','赛事'),column('competition','市场'),column('buyValue','实际买入 USDT','money'),column('realizedPnl','已实现盈亏分量 USDT','money'),column('orderCount','有成交订单','number')];bars('比赛盈亏排名',rows,'realizedPnl','fixtureName','USDT',null);}
  }
  if(view==='platform'){
