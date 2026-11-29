@@ -636,7 +636,7 @@ export function operations(d,identity,input,r){
  const page=Math.max(1,Number(input.get('page')||1)),pageSize=20;if(!Number.isSafeInteger(page))throw Error('无效分页');
  for(const chart of charts.filter(c=>c.type==='funnel')){
   const members=registrationCohortMembers(users.filter(u=>clerk.some(c=>c.id===u.id)),d.bindings,d.agents,d.executions,effective,effective.to,true);
-  chart.currentSnapshot=true;chart.note='本期注册用户 · 截至当前 · 不限注册天数';
+  chart.currentSnapshot=true;chart.note='本期注册用户 · 绑定、配置和成交分别按当前记录统计';
   chart.rows=chart.rows.map((row,i)=>({...row,value:identity.status==='AVAILABLE'?members[['registered','bound','configured','traded'][i]].length:null}));
   chart.observing=0;
  }
@@ -645,8 +645,17 @@ export function operations(d,identity,input,r){
 
 export function registrationCohortMembers(users,bindings,agents,executions,r,asOf,currentSnapshot=false){
  const period=users.filter(u=>within(u.registeredAt,r));
- const mature=currentSnapshot?period:period.filter(u=>+new Date(u.registeredAt)+7*86400000<=+new Date(asOf));
- const window=(u,date)=>date&&+new Date(date)>=+new Date(u.registeredAt)&&+new Date(date)<(currentSnapshot?Date.now():+new Date(u.registeredAt)+7*86400000);
+ if(currentSnapshot){
+  return {
+   registered:period,
+   bound:period.filter(u=>bindings.some(b=>b.clerkUserId===u.id)),
+   configured:period.filter(u=>agents.some(a=>a.clerkUserId===u.id)),
+   traded:period.filter(u=>executions.some(e=>e.ownerClerkUserId===u.id&&e.executionKind==='TRADE'&&e.attributionStatus==='ATTRIBUTED'&&e.agentId)),
+   observing:0
+  };
+ }
+ const mature=period.filter(u=>+new Date(u.registeredAt)+7*86400000<=+new Date(asOf));
+ const window=(u,date)=>date&&+new Date(date)>=+new Date(u.registeredAt)&&+new Date(date)<(+new Date(u.registeredAt)+7*86400000);
  const bound=mature.filter(u=>bindings.some(b=>b.clerkUserId===u.id&&window(u,b.verifiedAt)));
  const configured=bound.filter(u=>agents.some(a=>a.clerkUserId===u.id&&window(u,a.createdAt)));
  const traded=configured.filter(u=>executions.some(e=>e.ownerClerkUserId===u.id&&e.executionKind==='TRADE'&&e.attributionStatus==='ATTRIBUTED'&&e.agentId&&window(u,e.executedAt)));

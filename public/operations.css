@@ -125,3 +125,11 @@ aside{overflow:auto}.workspace{margin-top:24px}nav .nav-sub{padding:8px 12px 8px
 .model-record-pie{width:100%;overflow-x:auto}.model-record-pie svg{display:block;width:100%;min-width:680px}.model-record-pie [role=button]{cursor:pointer}.model-record-pie [role=button]:focus-visible{outline:2px solid #397bf1;outline-offset:3px}.model-record-pie-label text{font-family:inherit}
 
 .ops-charts.analysis-distribution-grid{grid-template-columns:minmax(0,6fr) minmax(0,4fr)}.analysis-distribution-grid>.panel{min-width:0}@media(max-width:900px){.ops-charts.analysis-distribution-grid{grid-template-columns:minmax(0,1fr)}}
+
+.user-details-table tr > :nth-child(-n+3) {
+  box-sizing: border-box;
+  min-width: 153px;
+}
+.user-details-table td:nth-child(2) {
+  white-space: nowrap;
+}
