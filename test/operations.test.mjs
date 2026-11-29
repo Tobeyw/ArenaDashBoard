@@ -26,7 +26,8 @@ test('user overview shows six requested metrics with historical registration cut
  const result=operations(d,c,new URLSearchParams({view:'users'}),r);
  assert.deepEqual(result.metrics.slice(0,6).map(m=>m.label),['累计注册用户','本期新增注册','账户绑定率','7日配置转化率','7日首次成交转化率','本期成交用户']);
  assert.equal(result.metrics[0].value,1);
- assert.equal(result.metrics[0].previous,1);
+ assert.equal(result.metrics[0].showComparison,false);
+ assert.equal(result.metrics[0].previous,undefined);
  assert.equal(result.metrics[2].value,0);
  assert.equal(result.metrics[3].value,null);
  const unknown=operations(d,{...c,status:'UNAVAILABLE',users:[]},new URLSearchParams({view:'users'}),r);
@@ -212,15 +213,17 @@ test('trade-date order drill includes older orders and sums only selected-period
  const settlements=operations(snap,c,new URLSearchParams({view:'executions',executionKind:'SETTLEMENT'}),r);
  assert.equal(trades.total,1);assert.equal(settlements.total,1);assert.equal(trades.items[0].tradeAmount,'5');assert.equal(trades.items[0].settlementAmount,'20');assert.equal(trades.items[0].events.length,3);
 });
-test('cohort detail uses same mature batch and sequential intersections as overview funnel',()=>{
+test('snapshot funnel includes immature registrations and matches detail intersections',()=>{
  const identity={status:'AVAILABLE',users:[{id:'u',email:'a@test',registeredAt:'2026-11-01T00:00:00Z'},{id:'young',registeredAt:'2026-11-08T00:00:00Z'}]};
  const snap={...d,bindings:[{clerkUserId:'u',verifiedAt:'2026-11-02T00:00:00Z'}],agents:[{id:'a',clerkUserId:'u',createdAt:'2026-11-03T00:00:00Z'}],executions:[{ownerClerkUserId:'u',agentId:'a',executionKind:'TRADE',attributionStatus:'ATTRIBUTED',executedAt:'2026-11-04T00:00:00Z',actualFilledValue:'1',orderId:'o'}]};
  const period={...r,from:'2026-10-31T16:00:00Z'};
  const overview=operations(snap,identity,new URLSearchParams({view:'users'}),period);
  const funnel=overview.charts.find(c=>c.type==='funnel');
+ assert.equal(funnel.currentSnapshot,true);
+ assert.deepEqual(funnel.rows.map(row=>row.value),[2,1,1,1]);
  for(const [index,population] of ['registered','bound','configured','traded'].entries()){
-  const out=operations(snap,identity,new URLSearchParams({view:'user-list',population:'cohort-'+population}),period);
-  assert.equal(out.total,funnel.rows[index].value);assert.equal(out.items[0].id,'u');
+  const out=operations(snap,identity,new URLSearchParams({view:'user-list',population:'snapshot-'+population}),period);
+  assert.equal(out.total,funnel.rows[index].value);assert.ok(out.items.some(u=>u.id==='u'));
  }
  assert.equal(operations(snap,identity,new URLSearchParams({view:'user-list',population:'registered'}),r).total,0);
 });

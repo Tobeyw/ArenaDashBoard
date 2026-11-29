@@ -12,7 +12,7 @@ export function chartDestination(view,c,row,trendMetric='volume'){
   return {view:key==='failed'?'failures':'order-list',filters:{orderBasis:[key==='filled'?'traded':'created'],...(key==='failed'?{status:['FAILED']}:{})},day:date};
  }
 
- if(c.type==='funnel'){target='user-details';filters.population=['cohort-'+(['registered','bound','configured','traded'][c.rows.indexOf(row)]||'registered')];}
+ if(c.type==='funnel'){target='user-details';filters.population=[(c.currentSnapshot?'snapshot-':'cohort-')+(['registered','bound','configured','traded'][c.rows.indexOf(row)]||'registered')];}
  else if(c.key==='orderedUsers'){target='user-details';filters.population=['ordered'];}
  else if(c.filter==='stage'||c.filter==='agentBand'||c.key==='registered'){target='user-details';if(c.key==='registered')filters.population=['registered'];}
  else if(c.type==='strategyAnalysis'){target='platform-orders';if(c.key==='volume')filters.orderBasis=['traded'];}

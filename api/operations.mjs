@@ -191,12 +191,12 @@ export function operations(d,identity,input,r){
   const cohort=registrationCohort(cohortUsers,d.bindings,d.agents,d.executions,effective,effective.to),old=previous?registrationCohort(cohortUsers,d.bindings,d.agents,d.executions,previous,effective.to):null;
   const known=identity.status==='AVAILABLE';
   const atEnd=cutoff=>cohortUsers.filter(u=>u.registeredAt&&new Date(u.registeredAt)<new Date(cutoff));
-  const registeredEnd=known?atEnd(effective.to).length:null,registeredBefore=known&&previous?atEnd(previous.to).length:null;
+  const registeredEnd=known?atEnd(effective.to).length:null;
   const bindingRate=cutoff=>{const population=atEnd(cutoff);return known&&population.length?population.filter(u=>d.bindings.some(b=>b.clerkUserId===u.id&&b.verifiedAt&&new Date(b.verifiedAt)<new Date(cutoff))).length/population.length*100:null;};
   const configRate=c=>known&&c?.sample?c.configured/c.sample*100:null;
   const make=(key,label,value,before,unit,note,kind='number')=>metric(key,label,value,unit,{previous:before,change:compare(value,before,kind),note});
   metrics=[
-   make('registeredEnd','累计注册用户',registeredEnd,registeredBefore,'','较上一期末存量 · 当前可见账号'),
+   metric('registeredEnd','累计注册用户',registeredEnd,'',{showComparison:false,note:'截至所选期末 · 当前可见账号'}),
    make('registered','本期新增注册',current.registered,prior?.registered??null,'','较上一等长周期'),
    make('bindingRate','账户绑定率',bindingRate(effective.to),previous?bindingRate(previous.to):null,'%','注册并绑定交易账户','rate'),
    make('configConversion','7日配置转化率',configRate(cohort),configRate(old),'%','完成账户绑定并创建agent','rate'),
@@ -364,10 +364,10 @@ export function operations(d,identity,input,r){
   rows=rows.filter(a=>pick('liveState',a.liveEnabled)&&pick('agent',a.id)&&(!activity||(activity==='created'?within(a.createdAt,effective):active.has(a.id))));
  }
  if(['user-list','user-details'].includes(view)){
-  const population=input.get('population');const cohort=registrationCohortMembers(users.filter(u=>clerk.some(c=>c.id===u.id)),d.bindings,d.agents,d.executions,effective,effective.to);
+  const population=input.get('population');const snapshotMembers=registrationCohortMembers(users.filter(u=>clerk.some(c=>c.id===u.id)),d.bindings,d.agents,d.executions,effective,effective.to,true);if(population?.startsWith('snapshot-'))rows=rows.filter(u=>(snapshotMembers[population.slice(9)]||[]).some(x=>x.id===u.id));const cohort=registrationCohortMembers(users.filter(u=>clerk.some(c=>c.id===u.id)),d.bindings,d.agents,d.executions,effective,effective.to);
   const activityIds=new Set((population==='ordered'?current.os:current.es).map(x=>x.ownerClerkUserId));
   if(input.get('cohortStep')){const sets=sevenDayMembers(users,{range:effective,bindings:d.bindings,agents:d.agents,orders:orderCandidates,trades:eligible}),members=new Set((identity.status==='AVAILABLE'?sets[input.get('cohortStep')]||[]:[]).map(u=>u.id));rows=rows.filter(u=>members.has(u.id));}
-  rows=rows.filter(u=>!population||population==='registered'&&within(u.registeredAt,effective)||population==='registeredEnd'&&clerk.some(c=>c.id===u.id)&&u.registeredAt&&new Date(u.registeredAt)<new Date(effective.to)||population==='boundEnd'&&clerk.some(c=>c.id===u.id)&&u.registeredAt&&new Date(u.registeredAt)<new Date(effective.to)&&d.bindings.some(b=>b.clerkUserId===u.id&&b.verifiedAt&&new Date(b.verifiedAt)<new Date(effective.to))||population==='configured'&&d.agents.some(a=>a.clerkUserId===u.id&&within(a.createdAt,effective))||population==='firstTraders'&&within(firstTrades.get(u.id),effective)||['traded','ordered'].includes(population)&&activityIds.has(u.id)||population.startsWith('cohort-')&&(cohort[population.slice(7)]||[]).some(x=>x.id===u.id));
+  rows=rows.filter(u=>!population||population.startsWith('snapshot-')||population==='registered'&&within(u.registeredAt,effective)||population==='registeredEnd'&&clerk.some(c=>c.id===u.id)&&u.registeredAt&&new Date(u.registeredAt)<new Date(effective.to)||population==='boundEnd'&&clerk.some(c=>c.id===u.id)&&u.registeredAt&&new Date(u.registeredAt)<new Date(effective.to)&&d.bindings.some(b=>b.clerkUserId===u.id&&b.verifiedAt&&new Date(b.verifiedAt)<new Date(effective.to))||population==='configured'&&d.agents.some(a=>a.clerkUserId===u.id&&within(a.createdAt,effective))||population==='firstTraders'&&within(firstTrades.get(u.id),effective)||['traded','ordered'].includes(population)&&activityIds.has(u.id)||population.startsWith('cohort-')&&(cohort[population.slice(7)]||[]).some(x=>x.id===u.id));
   charts.splice(0,charts.length,{title:'用户与 Agent 数量分布',type:'progress',rows:agentBands.map(name=>{const members=rows.filter(u=>agentBand(u.agentCount)===name);return {name,value:members.length,percentage:rows.length?members.length/rows.length*100:null,agentTotal:members.reduce((total,u)=>total+u.agentCount,0)};}),key:'value',label:'name',unit:'人',filter:'agentBand'}, {title:'用户阶段分布',type:'progress',rows:options.stage.map(name=>({name,value:rows.filter(u=>u.stage===name).length})),key:'value',label:'name',unit:'人',filter:'stage'});
  }
  if(['order-list','platform-orders'].includes(view))charts.length=0;
@@ -634,13 +634,19 @@ export function operations(d,identity,input,r){
  const sort=input.get('sort')||(view==='platform'?'realizedPnl':['user-list','user-details'].includes(view)?'agentCount':['overview','users','agents'].includes(view)?'volume':null)||columns.find(c=>['money','number','date'].includes(c.type))?.key||columns[0].key;
  rows=sortRows(rows,columns.some(c=>c.key===sort)?sort:columns[0].key,input.get('direction'));
  const page=Math.max(1,Number(input.get('page')||1)),pageSize=20;if(!Number.isSafeInteger(page))throw Error('无效分页');
+ for(const chart of charts.filter(c=>c.type==='funnel')){
+  const members=registrationCohortMembers(users.filter(u=>clerk.some(c=>c.id===u.id)),d.bindings,d.agents,d.executions,effective,effective.to,true);
+  chart.currentSnapshot=true;chart.note='本期注册用户 · 截至当前 · 不限注册天数';
+  chart.rows=chart.rows.map((row,i)=>({...row,value:identity.status==='AVAILABLE'?members[['registered','bound','configured','traded'][i]].length:null}));
+  chart.observing=0;
+ }
  return {view,scope:view==='quality'?'跨业务数据质量':platform?'平台自有模型':'普通用户',asOf,clerkStatus:identity.status,clerkAsOf:identity.asOf,range:effective,previous,metrics,charts,notes,columns,options,eventRows,unassignedEventQuality,total:rows.length,items:input.get('export')==='1'?rows:rows.slice((page-1)*pageSize,page*pageSize),page,pageSize,sort,direction:input.get('direction')==='asc'?'asc':'desc'};
 }
 
-export function registrationCohortMembers(users,bindings,agents,executions,r,asOf){
+export function registrationCohortMembers(users,bindings,agents,executions,r,asOf,currentSnapshot=false){
  const period=users.filter(u=>within(u.registeredAt,r));
- const mature=period.filter(u=>+new Date(u.registeredAt)+7*86400000<=+new Date(asOf));
- const window=(u,date)=>date&&+new Date(date)>=+new Date(u.registeredAt)&&+new Date(date)<+new Date(u.registeredAt)+7*86400000;
+ const mature=currentSnapshot?period:period.filter(u=>+new Date(u.registeredAt)+7*86400000<=+new Date(asOf));
+ const window=(u,date)=>date&&+new Date(date)>=+new Date(u.registeredAt)&&+new Date(date)<(currentSnapshot?Date.now():+new Date(u.registeredAt)+7*86400000);
  const bound=mature.filter(u=>bindings.some(b=>b.clerkUserId===u.id&&window(u,b.verifiedAt)));
  const configured=bound.filter(u=>agents.some(a=>a.clerkUserId===u.id&&window(u,a.createdAt)));
  const traded=configured.filter(u=>executions.some(e=>e.ownerClerkUserId===u.id&&e.executionKind==='TRADE'&&e.attributionStatus==='ATTRIBUTED'&&e.agentId&&window(u,e.executedAt)));
