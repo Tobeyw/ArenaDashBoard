@@ -3,6 +3,8 @@ import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
+import XLSX from 'xlsx';
+import {reviewTable,leagueNames} from './t30-table.mjs';
 import Decimal from 'decimal.js';
 import {createClerkClient} from '@clerk/backend';
 import {range,within,day,sum,periodPnl,executionPerformance,activityMetrics,strategyPerformance} from './metrics.mjs';
@@ -44,7 +46,7 @@ async function snapshot(){
     agents:'SELECT a.*, u."clerkUserId", c."modelIds", c."positionMethod",c."allocationMode",f."availableToBet",f."syncRequired" FROM "Agent" a JOIN "User" u ON u.id=a."ownerId" JOIN "AgentConfigSnapshot" c ON c.id=a."currentConfigSnapshotId" LEFT JOIN "AgentFunds" f ON f."agentId"=a.id',
     platform:'SELECT "id","clerkUserId","modelId",status FROM "PlatformModelAccount"',
     platformOrders:`SELECT o.id,o.state,o."createdAt",o."requestedStake",o."failureReason",o."attemptNumber",a."modelId",d."canonicalEventId",d."canonicalOutcome",d."positionSide",r."homeTeamName",r."awayTeamName",r."kickoffAt",s."positionMethod",r."competitionName" AS competition, r."homeTeamName" || ' vs ' || r."awayTeamName" AS "fixtureName" FROM "PlatformOrder" o JOIN "PlatformModelAccount" a ON a.id=o."accountId" JOIN "PlatformModelDecision" d ON d.id=o."decisionId" LEFT JOIN "PlatformStrategySnapshot" s ON s.id=d."strategySnapshotId" LEFT JOIN "CatalogEventRevision" r ON r.id=d."catalogEventRevisionId"`,
-    eventRevisions:'SELECT DISTINCT ON ("eventId") "eventId","kickoffAt" FROM "CatalogEventRevision" ORDER BY "eventId",revision DESC',
+    eventRevisions:'SELECT DISTINCT ON ("eventId") "eventId","kickoffAt","homeTeamName","awayTeamName","competitionName" FROM "CatalogEventRevision" ORDER BY "eventId",revision DESC',
     bindings:'SELECT "clerkUserId","createdAt","verifiedAt","predictAccountAddress" FROM "PredictBinding"',
     executions:'SELECT e.*, s."agentId",s."modelId",s."canonicalEventId",s."canonicalOutcome",s."positionSide",r."homeTeamName",r."awayTeamName",s.id AS "signalId",c."positionMethod",a.name AS "agentName",r."competitionName" AS competition,CASE WHEN r.id IS NULL THEN NULL ELSE r."homeTeamName" || \' vs \' || r."awayTeamName" END AS "fixtureName" FROM "ProviderExecutionEvent" e LEFT JOIN "Order" o ON o.id=e."orderId" LEFT JOIN "Signal" s ON s.id=o."signalId" LEFT JOIN "AgentConfigSnapshot" c ON c.id=s."configSnapshotId" LEFT JOIN "Agent" a ON a.id=s."agentId" LEFT JOIN "CatalogEventRevision" r ON r.id=s."catalogEventRevisionId" WHERE e.scope=\'USER\' ORDER BY e."executedAt",e."sourceEventKey"',
     orders:'SELECT o.id,o."signalId",o."ownerClerkUserId",o.state,o."failureReason",o."failureSummary",o."requestedStake",o."createdAt",o."submittedAt",o."completedAt",o."attemptNumber",s."agentId",s."modelId",s."canonicalEventId",s."canonicalOutcome",s."positionSide",r."homeTeamName",r."awayTeamName",c."positionMethod",a.name AS "agentName",r."competitionName" AS competition,CASE WHEN r.id IS NULL THEN NULL ELSE r."homeTeamName" || \' vs \' || r."awayTeamName" END AS "fixtureName" FROM "Order" o JOIN "Signal" s ON s.id=o."signalId" LEFT JOIN "AgentConfigSnapshot" c ON c.id=s."configSnapshotId" LEFT JOIN "Agent" a ON a.id=s."agentId" LEFT JOIN "CatalogEventRevision" r ON r.id=s."catalogEventRevisionId"',
@@ -154,6 +156,42 @@ const server=http.createServer(async(req,res)=>{
   if(url.pathname.startsWith('/api/')){
    let r;try{r=range(url.searchParams);}catch(e){return send(res,400,{error:e.message});}
    const name=url.pathname.slice(5);
+   if(name==='operations' && url.searchParams.get('singleEvent')==='1' && url.searchParams.get('view')==='events'){
+    const catalog=await pool.query(`SELECT * FROM (
+      SELECT DISTINCT ON ("eventId") "eventId","kickoffAt" AT TIME ZONE 'UTC' AS "kickoffAt","competitionName" AS market,
+       "homeTeamName" || ' vs ' || "awayTeamName" AS fixture FROM "CatalogEventRevision"
+      ORDER BY "eventId",revision DESC) latest WHERE "kickoffAt">=$1::timestamptz AND "kickoffAt"<$2::timestamptz
+      ORDER BY "kickoffAt" DESC,"eventId"`,[r.from,r.to]);
+    const markets=url.searchParams.getAll('market').filter(Boolean), eventIds=url.searchParams.getAll('event').filter(Boolean);
+    const events=catalog.rows.filter(x=>!markets.length||markets.includes(x.market));
+    const selected=events.filter(x=>!eventIds.length||eventIds.includes(x.eventId));
+    const ids=selected.map(x=>x.eventId);
+    const [quotes,analyses]=await Promise.all([
+     pool.query(`SELECT s."canonicalEventId",s."windowId",s."targetAt" AT TIME ZONE 'UTC' AS "targetAt",s."captureCompletedAt" AT TIME ZONE 'UTC' AS "captureCompletedAt",s."marketProbabilityBasis",q."canonicalOutcome",q.ask1,q."missingReason"
+       FROM "T30MarketSnapshot" s LEFT JOIN "T30MarketSnapshotQuote" q ON q."snapshotId"=s.id
+       WHERE s."canonicalEventId"=ANY($1::text[]) ORDER BY s."targetAt",s."captureCompletedAt"`,[ids]),
+     pool.query(`SELECT a."canonicalEventId",a."windowId",a."modelId",a."analysisAt" AT TIME ZONE 'UTC' AS "analysisAt",a.state,a."outcomeProbabilities",
+       d.decision,d."canonicalOutcome",d."positionSide",d."reasonCode",o.id AS "orderId",o.state AS "orderState",o."requestedStake",
+       (SELECT sum(e."actualFilledValue") FROM "ProviderExecutionEvent" e WHERE e."platformOrderId"=o.id AND e."executionKind"='TRADE' AND e."attributionStatus"='ATTRIBUTED') AS "filledAmount"
+       FROM "SharedModelAnalysis" a LEFT JOIN "PlatformModelDecision" d ON d."sharedModelAnalysisId"=a.id
+       LEFT JOIN "PlatformOrder" o ON o."decisionId"=d.id
+       WHERE a."canonicalEventId"=ANY($1::text[]) AND a."windowId" LIKE 't30:%' ORDER BY a."analysisAt" DESC,a."modelId",a.id,d.id,o.id`,[ids])
+    ]);
+    const {columns,rows}=reviewTable(selected,quotes.rows,analyses.rows,url.searchParams);
+    if(url.searchParams.get('download')==='xlsx'){
+     const sheet=XLSX.utils.aoa_to_sheet([columns,...rows]);
+     sheet['!cols']=columns.map((_,i)=>({wch:i===1?42:24}));
+     sheet['!autofilter']={ref:sheet['!ref']};
+     const book=XLSX.utils.book_new();
+     XLSX.utils.book_append_sheet(book,sheet,'T-30 复盘');
+     res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="T30-review.xlsx"','Cache-Control':'no-store'});
+     return res.end(XLSX.write(book,{type:'buffer',bookType:'xlsx'}));
+    }
+    const page=Math.min(Math.max(1,Number.parseInt(url.searchParams.get('page'),10)||1),Math.max(1,Math.ceil(rows.length/20)));
+    return send(res,200,{columns,items:rows.slice((page-1)*20,page*20),total:rows.length,page,pageSize:20,
+     markets:Object.keys(leagueNames),marketLabels:leagueNames,events:catalog.rows,models:[...new Set(analyses.rows.map(x=>x.modelId))]});
+
+   }
    if(name==='operations'){const [d,c]=await Promise.all([snapshot(),identities()]);try{return send(res,200,aggregateCache.get(d,c,r,'ops:'+url.searchParams.toString(),()=>operations(d,c,new URLSearchParams(url.searchParams),r)));}catch(e){return send(res,400,{error:e.message});}}
    if(!['activity','overview','users','agents','orders','executions','signals','analyses','funds','events','quality'].includes(name))return send(res,404,{error:'接口不存在'});
    const [d,c]=await Promise.all([snapshot(),identities()]);const market=url.searchParams.get('market')||'';const markets=[...new Set([...d.executions,...d.orders].map(x=>x.competition).filter(Boolean))].sort();const result=aggregateCache.get(d,c,r,market,()=>aggregate(d,c,r,market));

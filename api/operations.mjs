@@ -631,6 +631,14 @@ export function operations(d,identity,input,r){
  const userColumn=columns.some(c=>['ownerClerkUserId','clerkUserId'].includes(c.key)||(userIdRows&&c.key==='id'));
  columns=columns.filter(c=>!(userColumn&&c.key==='email')).map(c=>['ownerClerkUserId','clerkUserId'].includes(c.key)||(userIdRows&&c.key==='id')?{...c,key:'userEmail',label:'用户邮箱'}:c);
  columns=columns.map(c=>c.key==='competition'?{...c,type:'market'}:c);
+ if(view==='events'&&input.get('singleEvent')==='1'){
+  const existing=new Set(rows.map(row=>row.eventId));
+  for(const rev of d.eventRevisions||[]){
+   const fixtureName=[rev.homeTeamName,rev.awayTeamName].join(' vs ');
+   if(existing.has(rev.eventId)||!within(rev.kickoffAt,effective)||!pick('market',rev.competitionName)||!pick('event',rev.eventId)||!textMatch({fixtureName,id:rev.eventId}))continue;
+   rows.push({eventId:rev.eventId,fixtureName,competition:rev.competitionName,kickoffAt:rev.kickoffAt,models:[],realizedPnl:null});
+  }
+ }
  const sort=input.get('sort')||(view==='platform'?'realizedPnl':['user-list','user-details'].includes(view)?'agentCount':['overview','users','agents'].includes(view)?'volume':null)||columns.find(c=>['money','number','date'].includes(c.type))?.key||columns[0].key;
  rows=sortRows(rows,columns.some(c=>c.key===sort)?sort:columns[0].key,input.get('direction'));
  const page=Math.max(1,Number(input.get('page')||1)),pageSize=20;if(!Number.isSafeInteger(page))throw Error('无效分页');
