@@ -11,6 +11,8 @@ import {range,within,day,sum,periodPnl,executionPerformance,activityMetrics,stra
 import {createDashboardAuth} from './auth.mjs';
 import {operations} from './operations.mjs';
 import {createAggregateCache} from './aggregate-cache.mjs';
+import {createUsdtBalanceReader} from './usdt-balances.mjs';
+import {userBalances} from './user-balances.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public');
 const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:3,options:'-c default_transaction_read_only=on -c statement_timeout=15000',connectionTimeoutMillis:5000});
 const auth=createDashboardAuth({password:process.env.DASHBOARD_PASSWORD,ttlSeconds:process.env.SESSION_TTL_SECONDS});
@@ -18,6 +20,44 @@ const exclusions=new Set((process.env.EXCLUDED_USER_IDS||'').split(',').filter(B
 const loginAttempts=new Map();
 let cached,pending,identityCache,identityPending;
 const aggregateCache=createAggregateCache();
+const readUsdtBalances = createUsdtBalanceReader();
+const snapshotAsOf = process.env.DATA_SOURCE_AS_OF ? new Date(process.env.DATA_SOURCE_AS_OF).toISOString() : null;
+const sourceLabel = process.env.DATA_SOURCE_LABEL || 'PostgreSQL';
+let bindingCache, bindingPending;
+
+async function balanceBindings() {
+ if (bindingCache && Date.now() - bindingCache.time < 60_000) return bindingCache.data;
+ if (bindingPending) return bindingPending;
+
+ bindingPending = pool.query(
+  `SELECT b."clerkUserId", b."predictAccountAddress",
+    COALESCE(transfers.days, '[]'::jsonb) AS transfers
+   FROM "PredictBinding" b
+   LEFT JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object(
+     'date', daily.day,
+     'netAllocated', daily.net_allocated::text
+    )) AS days
+    FROM (
+     SELECT (e."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date AS day,
+      SUM(e.amount) AS net_allocated
+     FROM "AgentFundEntry" e
+     WHERE e."ownerClerkUserId" = b."clerkUserId" AND e.kind IN ('ALLOCATE', 'RECALL')
+     GROUP BY 1
+    ) daily
+   ) transfers ON true
+   WHERE NOT EXISTS (
+    SELECT 1 FROM "PlatformModelAccount" p WHERE p."clerkUserId" = b."clerkUserId"
+   ) AND b."clerkUserId" <> ALL($1::text[])`,
+  [[...exclusions]]
+ ).then(({rows}) => {
+  const time = Date.now();
+  const data = {bindings: rows, asOf: new Date(time).toISOString(), snapshotAsOf, sourceLabel};
+  bindingCache = {time, data};
+  return data;
+ }).finally(() => {bindingPending = undefined;});
+ return bindingPending;
+}
 async function identities(){
  if(!process.env.CLERK_SECRET_KEY)return {status:'UNAVAILABLE',reason:'未配置 Clerk',users:[],asOf:null};
  if(identityCache&&Date.now()-identityCache.time<300000)return identityCache.data;
@@ -154,8 +194,15 @@ const server=http.createServer(async(req,res)=>{
   }
   if(req.method!=='GET')return send(res,405,{error:'不支持此请求方法'});
   if(url.pathname.startsWith('/api/')){
-   let r;try{r=range(url.searchParams);}catch(e){return send(res,400,{error:e.message});}
    const name=url.pathname.slice(5);
+   if (name === 'operations' && url.searchParams.get('view') === 'user-balances') {
+    const bindings = balanceBindings();
+    const [bindingSnapshot, identity, balanceSnapshot] = await Promise.all([
+     bindings, identities(), bindings.then(({bindings}) => readUsdtBalances(bindings.map(row => row.predictAccountAddress)))
+    ]);
+    return send(res, 200, userBalances(bindingSnapshot, identity, balanceSnapshot, url.searchParams));
+   }
+   let r;try{r=range(url.searchParams);}catch(e){return send(res,400,{error:e.message});}
    if(name==='operations' && url.searchParams.get('singleEvent')==='1' && url.searchParams.get('view')==='events'){
     const catalog=await pool.query(`SELECT * FROM (
       SELECT DISTINCT ON ("eventId") "eventId","kickoffAt" AT TIME ZONE 'UTC' AS "kickoffAt","competitionName" AS market,
@@ -216,7 +263,7 @@ const server=http.createServer(async(req,res)=>{
    if(!Number.isInteger(page)||page<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>100)return send(res,400,{error:'分页参数无效'});
    send(res,200,{items:rows.slice((page-1)*pageSize,page*pageSize),total:rows.length,page,pageSize,asOf:d.asOf,range:r,...(name==='agents'?{markets,modelPerformance:result.performance.models,platformModels:result.platformModels}:{}),...(name==='orders'?{matchPerformance:result.matchPerformance,markets,strategyPerformance:strategyPerformance(d.orders,d.executions,r,market)}:{})});return;
   }
-  const file={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/operations.js':'operations.js','/navigation.mjs':'navigation.mjs','/operations.css':'operations.css'}[url.pathname];
+  const file={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/operations.js':'operations.js','/navigation.mjs':'navigation.mjs','/operations-csv.mjs':'operations-csv.mjs','/operations.css':'operations.css'}[url.pathname];
   if(!file)return send(res,404,{error:'页面不存在'});
   return staticFile(res,file);
  }catch(e){console.error('Request failed:',e.code||e.name);send(res,503,{error:'数据源暂时不可用，请检查 PostgreSQL 连接和服务配置'});}
