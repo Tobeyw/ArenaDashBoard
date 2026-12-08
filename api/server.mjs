@@ -13,6 +13,7 @@ import {operations} from './operations.mjs';
 import {createAggregateCache} from './aggregate-cache.mjs';
 import {createUsdtBalanceReader} from './usdt-balances.mjs';
 import {userBalances} from './user-balances.mjs';
+import {agentCreation} from './agent-creation.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public');
 const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:3,options:'-c default_transaction_read_only=on -c statement_timeout=15000',connectionTimeoutMillis:5000});
 const auth=createDashboardAuth({password:process.env.DASHBOARD_PASSWORD,ttlSeconds:process.env.SESSION_TTL_SECONDS});
@@ -24,6 +25,31 @@ const readUsdtBalances = createUsdtBalanceReader();
 const snapshotAsOf = process.env.DATA_SOURCE_AS_OF ? new Date(process.env.DATA_SOURCE_AS_OF).toISOString() : null;
 const sourceLabel = process.env.DATA_SOURCE_LABEL || 'PostgreSQL';
 let bindingCache, bindingPending;
+let agentCatalogCache, agentCatalogPending;
+
+async function agentCatalog() {
+ if (agentCatalogCache && Date.now() - agentCatalogCache.time < 60_000) return agentCatalogCache.data;
+ if (agentCatalogPending) return agentCatalogPending;
+
+ // The query also works against snapshots taken before createdBuilderMode was added.
+ agentCatalogPending = pool.query(
+  `SELECT a.*, a."createdAt" AT TIME ZONE 'UTC' AS "createdAtUtc", u."clerkUserId"
+   FROM "Agent" a JOIN "User" u ON u.id = a."ownerId"
+   WHERE NOT EXISTS (
+    SELECT 1 FROM "PlatformModelAccount" p WHERE p."clerkUserId" = u."clerkUserId"
+   ) AND u."clerkUserId" <> ALL($1::text[])`,
+  [[...exclusions]]
+ ).then(({rows, fields}) => {
+  const time = Date.now();
+  const agents = rows.map(({id, name, createdAtUtc, clerkUserId, createdBuilderMode}) =>
+   ({id, name, createdAt: createdAtUtc, clerkUserId, createdBuilderMode}));
+  const hasCreationMode = fields.some(field => field.name === 'createdBuilderMode');
+  const data = {agents, hasCreationMode, asOf: new Date(time).toISOString(), snapshotAsOf, sourceLabel};
+  agentCatalogCache = {time, data};
+  return data;
+ }).finally(() => {agentCatalogPending = undefined;});
+ return agentCatalogPending;
+}
 
 async function balanceBindings() {
  if (bindingCache && Date.now() - bindingCache.time < 60_000) return bindingCache.data;
@@ -202,7 +228,12 @@ const server=http.createServer(async(req,res)=>{
     ]);
     return send(res, 200, userBalances(bindingSnapshot, identity, balanceSnapshot, url.searchParams));
    }
-   let r;try{r=range(url.searchParams);}catch(e){return send(res,400,{error:e.message});}
+   const isAgentCreation = name === 'operations' && url.searchParams.get('view') === 'agent-creation';
+   let r;try{r=range(url.searchParams, isAgentCreation && snapshotAsOf ? new Date(snapshotAsOf) : new Date());}catch(e){return send(res,400,{error:e.message});}
+   if (isAgentCreation) {
+    const [catalog, identity] = await Promise.all([agentCatalog(), identities()]);
+    return send(res, 200, agentCreation(catalog, identity, url.searchParams, r));
+   }
    if(name==='operations' && url.searchParams.get('singleEvent')==='1' && url.searchParams.get('view')==='events'){
     const catalog=await pool.query(`SELECT * FROM (
       SELECT DISTINCT ON ("eventId") "eventId","kickoffAt" AT TIME ZONE 'UTC' AS "kickoffAt","competitionName" AS market,

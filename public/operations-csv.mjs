@@ -1,7 +1,8 @@
 function csvCell(value, type) {
   const text = String(value ?? '');
   const isAmount = type === 'usdt-balance' && /^-?\d+(?:\.\d+)?$/.test(text);
-  const safeText = isAmount ? text : text.replace(/^[=+@-]/, "'$&");
+  const needsTextPrefix = /^(?:[\t\r\n]|\s*[=+@＝＋＠－-])/u.test(text);
+  const safeText = !isAmount && needsTextPrefix ? "'" + text : text;
   return '"' + safeText.replaceAll('"', '""') + '"';
 }
 
