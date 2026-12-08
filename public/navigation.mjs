@@ -1,6 +1,11 @@
 // One canonical detail destination for each business entity.
-export const detailViews=new Set(['user-details','agents','funds','user-balances','order-list','executions','platform-orders','platform-pnl-details','analyses','quality','failures']);
+export const detailViews=new Set(['user-details','agents','agent-creation','funds','user-balances','order-list','executions','platform-orders','platform-pnl-details','analyses','quality','failures']);
 export function chartDestination(view,c,row,trendMetric='volume'){
+ if(view==='agent-creation'&&c.filter==='date'){
+  return row.throughDate
+   ? {view,filters:{},window:{from:row.date,to:row.throughDate}}
+   : {view,filters:{},day:row.date};
+ }
  const platform=view.startsWith('platform');const filters={};let target;
  if(c.type==='linkedTrend'){
   const key=c.drillKey||c.drillChoices[0].key,date=row.date;

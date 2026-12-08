@@ -11,6 +11,8 @@ aside{overflow:auto}.workspace{margin-top:24px}nav .nav-sub{padding:8px 12px 8px
 .cards.user-balances-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 .cards.user-balances-summary>.card:last-child{border-right:0}
 @media(max-width:650px){.cards.user-balances-summary{grid-template-columns:minmax(0,1fr)}.cards.user-balances-summary>.card{border-right:0}}
+.cards.agent-creation-summary{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:900px){.cards.agent-creation-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* Shared filter toolbar across all operations pages. */
 .toolbar[hidden]{display:none}
